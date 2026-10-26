@@ -1,0 +1,22 @@
+{% extends "index.html" %}
+
+{% block title %}
+Sign-up {{ super() }}
+{% endblock %}
+
+{% block main %}
+<div>
+	<h1> heading hahaha test</h1>
+
+	<form method="POST" action="/sign-up">
+
+		<input type="text" placeholder="email" name="email"></input>
+
+		<input type="text" placeholder="password" name="password"></input>
+		
+		<button type="submit">Submit</button>
+
+	</form>
+</div>
+{% endblock %}
+
