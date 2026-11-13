@@ -6,8 +6,10 @@ edition = "2024"
 [dependencies]
 askama = "0.16.1"
 axum = "0.8.9"
+etherparse = "0.21.0"
 pcap = "2.5.0"
 pcap-file = "3.0.0-rc1"
+rusqlite = "0.41.1"
 serde = { version = "1.0.229", features = ["derive"]}
 tokio = {version = "1.54.1", features = ["rt-multi-thread", "macros"]}
 tower-http = { version = "0.7.1", features = ["fs"]}

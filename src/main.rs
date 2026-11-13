@@ -1,14 +1,55 @@
-use axum::{Form, Router, response::{Html, IntoResponse, Redirect, Response}, routing::get};
+use axum::{Form, Router, extract::State, response::{Html, IntoResponse, Redirect, Response}, routing::get};
 use askama::{self, Template};
+use tokio::sync::broadcast;
 use tower_http::services::ServeDir;
 use serde::Deserialize;
 
-use std::fs::File;
+use std::{fs::File, sync::{Arc, Mutex}};
 use pcap_file::pcapng::{Block::InterfaceStatistics, Block::EnhancedPacket, PcapNgReader};
+use etherparse::{SlicedPacket, TransportSlice};
+
+use rusqlite::{Connection, Result};
+
+#[derive(Clone, Debug)]
+struct Packet{
+    id: usize,
+    src: String,
+    dst: String,
+    protocol: String,
+    length: i32,
+}
+
+#[derive(Clone)]
+struct AppState{
+    conn: Arc<Mutex<Connection>>,
+}
 
 #[tokio::main]
+async fn main() -> Result<()>{
+    let conn = Connection::open("database.db")?;
 
-async fn main(){
+    let _ = conn.execute("
+        CREATE TABLE IF NOT EXISTS files(
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        fileName TEXT NOT NULL
+        )",
+        []
+    );
+
+    let _ = conn.execute("
+        CREATE TABLE IF NOT EXISTS packets(
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        fileID INTEGER,
+        src TEXT NOT NULL,
+        dst TEXT NOT NULL
+        )",
+        []
+    );
+
+    let state = AppState{
+        conn: Arc::new(Mutex::new(conn)),
+    };
+
     let listener = tokio::net::TcpListener::bind("127.0.0.1:8000").await.unwrap();
 
     let server_dir = ServeDir::new("static");
@@ -20,9 +61,11 @@ async fn main(){
         .route("/upload", get(contact))
         .route("/flow", get(flow))
         .route("/packet", get(packet))
-        .nest_service("/static", server_dir);
+        .nest_service("/static", server_dir)
+        .with_state(state);
 
     axum::serve(listener, app).await.unwrap();
+    Ok(())
 }
 
 async fn home() -> Response {
@@ -37,6 +80,7 @@ async fn post_signup(Form(user_form): Form<User>) -> Response {
     Redirect::to("/").into_response()
 }
 
+
 async fn signup() -> Response {
     let htmlString = SignupTemplate{}.render().unwrap();
 
@@ -49,9 +93,10 @@ async fn contact() -> Response {
     Html(htmlString).into_response()
 }
 
-async fn flow() -> Response {
+async fn flow(State(state): State<AppState>) -> Response {
     let fileName = String::from("httptest.pcapng");
-    let packetLength = readPcapng(fileName);
+    let conn = state.conn.lock().unwrap();
+    let packetLength = readPcapng(&conn, fileName);
     let htmlString = FlowTemplate{ length : packetLength }.render().unwrap();
 
     Html(htmlString).into_response()
@@ -94,31 +139,46 @@ struct User{
 
 
 
-fn readPcapng(fileName: String) -> i32{
-    let file_in = File::open(fileName).expect("Error opening file");
+fn readPcapng(conn: &Connection, fileName: String) -> i32{
+    let mut packetNum: i32 = 0;
+    let file_in = File::open(&fileName).expect("Error opening file");
     let mut pcapng_reader = PcapNgReader::new(file_in).unwrap();
-    let mut num: i32 = 0;
+    let mut nummm: i32 = 0;
 
-    // Read test.pcapng
     while let Some(block) = pcapng_reader.next_block() {
-        num+=1;
-        //println!("This is block: {:?}", block);
-        // Check if there is no error
         let block = block.unwrap();
         //println!("{:?}", block);
+        println!();
 
             match block{
                 InterfaceStatistics(stats) => {
-                   // println!("Statistics: {:?}", stats);
+                    println!("Statistics: {:?}", stats);
                 },
                 EnhancedPacket(packet) => {
                     //println!("packet: {:?}", packet);
                     //numArr2Bytes(&packet.data);
+                    println!("Packet {} -------------------------- Length {}",
+                        packetNum, packet.data.len());
+                    match SlicedPacket::from_ethernet(&packet.data) {
+                        Err(value) => println!("Err {:?}", value),
+                        Ok(value) => {
+                            if let Some(etherparse::TransportSlice::Tcp(tcp)) = value.transport{
+                                let srcPort = tcp.source_port();
+                                let dstPort = tcp.destination_port();
+                                let payload = tcp.payload();
+                                println!("Payload: {:?}, src: {:?}, dst: {:?}",
+                                    payload, srcPort, dstPort);
+                            }
+                        }
+                    };
                 },
                 _ => {
-                    //println!("Other");
+                    println!("Other");
                 }
-        };
+            };
+            packetNum+=1;
     }
-    num
+    println!("{}", &fileName);
+    // Read test.pcapng
+    nummm
 }
