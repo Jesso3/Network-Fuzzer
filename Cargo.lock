@@ -9,10 +9,12 @@ dependencies = [
  "askama",
  "axum",
  "etherparse",
+ "packet_parser",
  "pcap",
  "pcap-file",
  "rusqlite",
  "serde",
+ "serde_json",
  "tokio",
  "tower-http",
  "validator",
@@ -697,6 +699,16 @@ name = "once_cell"
 version = "1.21.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
+
+[[package]]
+name = "packet_parser"
+version = "13.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "585f02751bcc3e7c1890c2087d50dc73f395fcbeb9a057df34122e021463147d"
+dependencies = [
+ "serde",
+ "thiserror 2.0.21",
+]
 
 [[package]]
 name = "pcap"

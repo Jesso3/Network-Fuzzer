@@ -12,9 +12,20 @@ contact {{ super() }}
 	There are {{length}} packets
 </div>
 
-<form action="/upload" method="post" enctype="multipart/form-data">
-    <input type="file" name="pcapngFile" accept=".pcapng" required>
-    <button type="submit">Upload</button>
+<form id="fileChangingForm">
+    <input type="number" id="fileIDInput" value=1>
+    <button onclick="getData()" >Show File</button>
 </form>
+
+<form id="uploadForm" action="/upload" method="post" enctype="multipart/form-data">
+    <input type="file" name="pcapngFile" accept=".pcapng" required>
+    <button type="submit" id="fileSubmit">Upload</button>
+</form>
+<button id = "testSubmit">test</button>
+<p id="uploadStatus"></p>
+<div id="packetElements"></div>
+
+
+<script src="/static/js/appFlow.js" defer></script>
 {% endblock %}
 

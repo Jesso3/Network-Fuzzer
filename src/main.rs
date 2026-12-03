@@ -1,22 +1,27 @@
-use axum::{Form, Json, Router, extract::{State, Multipart}, response::{Html, IntoResponse, Redirect, Response}, routing::{get, post}};
+use axum::{Form, Json, Router, extract::{Multipart, State, Path}, http::StatusCode, response::{Html, IntoResponse, Redirect, Response}, routing::{get, post}};
 use askama::{self, Template};
 use tokio::sync::broadcast;
 use tower_http::services::ServeDir;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
+//use serde_json::Result;
 
 use std::{fs::{self, File}, io::Cursor, sync::{Arc, Mutex}};
 use pcap_file::pcapng::{Block::InterfaceStatistics, Block::EnhancedPacket, PcapNgReader};
 use etherparse::{SlicedPacket, TransportSlice};
+use packet_parser::{LinkType, parse};
 
-use rusqlite::{Connection, Result};
+use rusqlite::{Connection, Result, params};
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 struct Packet{
-    id: usize,
-    src: String,
-    dst: String,
+    id: i64,
+    seq: i64,
+    ack: i64,
     protocol: String,
-    length: i32,
+    src: String,
+    srcPort: String,
+    dst: String,
+    dstPort: String,
 }
 
 #[derive(Clone)]
@@ -46,8 +51,13 @@ async fn main() -> Result<()>{
         CREATE TABLE IF NOT EXISTS packets(
         id INTEGER PRIMARY KEY,
         fileID INTEGER,
+        seq INTEGER,
+        ack INTEGER,
+        protocol TEXT NOT NULL,
         src TEXT NOT NULL,
-        dst TEXT NOT NULL
+        srcPort TEXT NOT NULL,
+        dst TEXT NOT NULL,
+        dstPort TEXT NOT NULL
         )",
         []
     )?;
@@ -67,6 +77,8 @@ async fn main() -> Result<()>{
         .route("/upload", post(upload_file))
         .route("/flow", get(flow))
         .route("/packet", get(packet))
+        .route("/packet/{packetID}", get(packetID))
+        .route("/jsonData/{fileID}", get(jsonData))
         .nest_service("/static", server_dir)
         .with_state(state);
 
@@ -86,12 +98,31 @@ async fn post_signup(Form(user_form): Form<User>) -> Response {
     Redirect::to("/").into_response()
 }
 
+
+async fn jsonData(State(state): State<AppState>, Path(fileID): Path<i64>) -> Result<Json<Vec<Packet>>, StatusCode> {
+
+    let conn = state.conn.lock().unwrap();
+    let output = match displayFilePackets(&conn, fileID){
+        Ok(out) => {
+            Json(out)
+        },
+        Err(e) => {
+            eprintln!("Error occuered: {}", e);
+            return Err(StatusCode::INTERNAL_SERVER_ERROR)
+        }
+    };
+    Ok(output)
+}
+
+
 #[axum::debug_handler]
-async fn upload_file(State(state): State<AppState>, mut multipart: Multipart) -> String {
+async fn upload_file(State(state): State<AppState>, mut multipart: Multipart) {
     let mut output = String::new();
 
     while let Some(mut field) = multipart.next_field().await.unwrap() {
-        let name = field.name().unwrap().to_string();
+        //let name = field.name().unwrap().to_string();
+        let name = field.file_name().unwrap().to_string();
+        println!("balright name: {}", name);
         let data = field.bytes().await.unwrap();
         let conn = state.conn.lock().unwrap();
 
@@ -100,8 +131,10 @@ async fn upload_file(State(state): State<AppState>, mut multipart: Multipart) ->
 
         let _ = readPcapng(&conn, &name, Some(cursor));
     }
-    "balright".into()
+    //Ok(())
+    //Redirect::to("/jsonData").into_response()
 }
+
 
 async fn signup() -> Response {
     let htmlString = SignupTemplate{}.render().unwrap();
@@ -116,10 +149,8 @@ async fn contact() -> Response {
 }
 
 async fn flow(State(state): State<AppState>) -> Response {
-    let fileName = String::from("httptest.pcapng");
     let conn = state.conn.lock().unwrap();
-    let _ = readPcapng(&conn, &fileName, None);
-    let packetLength =  match getFileLength(&conn, &fileName){
+    let packetLength =  match getFileLengthByID(&conn, 1){
         Ok(Length) => Length,
         Err(e) => {
             eprintln!("Error getting the length of file: {}", e);
@@ -132,7 +163,17 @@ async fn flow(State(state): State<AppState>) -> Response {
 }
 
 async fn packet() -> Response {
-    let htmlString = PacketTemplate{}.render().unwrap();
+    let htmlString = PacketTemplate{packetID: -1 as i64}.render().unwrap();
+
+    Html(htmlString).into_response()
+}
+
+async fn packetID(State(state): State<AppState>, Path(packetID): Path<i64>) -> Response {
+    let mut htmlString = PacketTemplate{packetID}.render().unwrap();
+    let conn = state.conn.lock().unwrap();
+
+    let packet = displayPacket(&conn, packetID).unwrap();
+    htmlString = format!("{:?}", packet).into();
 
     Html(htmlString).into_response()
 }
@@ -158,7 +199,9 @@ struct FlowTemplate {
 
 #[derive(Template)]
 #[template(path="pages/packet.html")]
-struct PacketTemplate {}
+struct PacketTemplate {
+    packetID: i64
+}
 
 #[derive(Deserialize)]
 struct User{
@@ -175,6 +218,15 @@ fn getFileID(conn: &Connection, fileName: &str) -> Result<i64> {
     Ok(file_id)
 }
 
+fn getFileLengthByID(conn: &Connection, fileID: i64) -> Result<i64>{
+    let packet_count: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM packets WHERE fileID = ?1",
+        [fileID],
+        |row| row.get(0),
+    )?;
+    Ok(packet_count)
+}
+
 fn getFileLength(conn: &Connection, fileName: &str) -> Result<i64> {
     let file_id = match getFileID(conn, fileName){
         Ok(fileID) => fileID,
@@ -183,13 +235,7 @@ fn getFileLength(conn: &Connection, fileName: &str) -> Result<i64> {
             -1
         }
     };
-
-    let packet_count: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM packets WHERE fileID = ?1",
-        [file_id],
-        |row| row.get(0),
-    )?;
-    Ok(packet_count)
+    getFileLengthByID(conn, file_id)
 }
 
 fn deletePackets(conn: &Connection, fileID: i64) -> Result<()>{
@@ -229,9 +275,15 @@ fn readPcapng(conn: &Connection, fileName: &str, cursor: Option<Cursor<Vec<u8>>>
 
     deletePackets(conn, file_id);
 
+    let mut seq: i64 = -1;
+    let mut ack: i64 = -1;
+
     while let Some(block) = pcapng_reader.next_block() {
         let block = block.unwrap();
+        println!("on block");
         //println!();
+        seq = -1;
+        ack = -1;
 
             match block{
                 InterfaceStatistics(stats) => {
@@ -243,17 +295,36 @@ fn readPcapng(conn: &Connection, fileName: &str, cursor: Option<Cursor<Vec<u8>>>
                     match SlicedPacket::from_ethernet(&packet.data) {
                         Err(value) => println!("Err {:?}", value),
                         Ok(value) => {
+                            //println!("net: {:?}", value.net.unwrap());
                             if let Some(etherparse::TransportSlice::Tcp(tcp)) = value.transport{
-                                let srcPort = tcp.source_port();
-                                let dstPort = tcp.destination_port();
-                                let payload = tcp.payload();
-                                conn.execute(
-                                    "INSERT INTO packets (fileID, src, dst) VALUES (?1, ?2, ?3) ",
-                                    [file_id, srcPort as i64, dstPort as i64]
-                                )?; 
-                                //println!("Payload: {:?}, src: {:?}, dst: {:?}",
-                                  //  payload, srcPort, dstPort);
+                                seq = tcp.sequence_number() as i64;
+                                ack = tcp.acknowledgment_number() as i64;
                             }
+                        }
+                    };
+                    let flow = parse(LinkType::ETHERNET, &packet.data).unwrap();
+                    match parse(LinkType::ETHERNET, &packet.data){
+                        Err(value) => {
+                            eprintln!("Error occured with flow: {}", value);
+                        },
+                        Ok(flow) => {
+                            let link = flow.data_link;
+                            let internet = flow.internet;
+                            let transport = flow.transport;
+                            let application = flow.application;
+
+                            let protocol = internet.as_ref().unwrap().protocol_name;
+                            let srcPort = transport.as_ref().unwrap().source_port.unwrap();
+                            let dstPort = transport.as_ref().unwrap().destination_port.unwrap();
+                            let src = internet.as_ref().unwrap().source.unwrap();
+                            let dst = internet.as_ref().unwrap().destination.unwrap();
+                            println!("seq: {:?}, ack: {:?}", seq, ack);
+
+                            conn.execute(
+                                "INSERT OR IGNORE INTO packets (fileID, src, srcPort, dst, dstPort, protocol, seq, ack) 
+                                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) ",
+                                params![file_id, src.to_string(), srcPort as i64, dst.to_string(), dstPort as i64, protocol, seq, ack]
+                            )?; 
                         }
                     };
                 },
@@ -263,4 +334,52 @@ fn readPcapng(conn: &Connection, fileName: &str, cursor: Option<Cursor<Vec<u8>>>
             };
     }
     Ok(())
+}
+
+fn displayFilePackets(conn: &Connection, fileID: i64) -> Result<Vec<Packet>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, srcPort, dstPort, seq, src, dst, protocol, ack FROM packets WHERE fileID = ?1",
+    )?;
+
+    let packets = stmt
+        .query_map([fileID], |row| {
+            Ok(Packet {
+                id: row.get(0)?,
+                srcPort: row.get(1)?,
+                dstPort: row.get(2)?,
+                seq: row.get(3)?,
+                src: row.get(4)?,
+                dst: row.get(5)?,
+                protocol: row.get(6)?,
+                ack: row.get(7)?,
+            })
+        })?                                  // query_map itself returns a Result
+        .collect::<Result<Vec<_>, _>>()?;    // then turn the row results into one Result<Vec>
+
+    println!("{:?}", Json(packets.clone()));
+    Ok(packets)
+}
+
+fn displayPacket(conn: &Connection, packetID: i64) -> Result<Vec<Packet>> {
+    let mut stmt = conn.prepare(
+        "SELECT srcPort, dstPort, seq, src, dst, protocol, ack FROM packets WHERE id = ?1",
+    )?;
+
+    let packet = stmt
+        .query_map([packetID], |row| {
+            Ok(Packet {
+                id: packetID,
+                srcPort: row.get(0)?,
+                dstPort: row.get(1)?,
+                seq: row.get(2)?,
+                src: row.get(3)?,
+                dst: row.get(4)?,
+                protocol: row.get(5)?,
+                ack: row.get(6)?,
+            })
+        })?                                  // query_map itself returns a Result
+        .collect::<Result<Vec<_>, _>>()?;    // then turn the row results into one Result<Vec>
+
+    println!("{:?}", Json(packet.clone()));
+    Ok(packet)
 }
