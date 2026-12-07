@@ -295,7 +295,7 @@ fn readPcapng(conn: &Connection, fileName: &str, cursor: Option<Cursor<Vec<u8>>>
                     match SlicedPacket::from_ethernet(&packet.data) {
                         Err(value) => println!("Err {:?}", value),
                         Ok(value) => {
-                            //println!("net: {:?}", value.net.unwrap());
+                            println!("net: {:?}", value);
                             if let Some(etherparse::TransportSlice::Tcp(tcp)) = value.transport{
                                 seq = tcp.sequence_number() as i64;
                                 ack = tcp.acknowledgment_number() as i64;
@@ -313,17 +313,28 @@ fn readPcapng(conn: &Connection, fileName: &str, cursor: Option<Cursor<Vec<u8>>>
                             let transport = flow.transport;
                             let application = flow.application;
 
-                            let protocol = internet.as_ref().unwrap().protocol_name;
-                            let srcPort = transport.as_ref().unwrap().source_port.unwrap();
-                            let dstPort = transport.as_ref().unwrap().destination_port.unwrap();
-                            let src = internet.as_ref().unwrap().source.unwrap();
-                            let dst = internet.as_ref().unwrap().destination.unwrap();
+                            let mut protocol = "";
+                            let mut srcPort: i64 = -1;
+                            let mut dstPort: i64 = -1;
+                            let mut src = "0.0.0.0".to_string();
+                            let mut dst = "0.0.0.0".to_string();
+
+                            if transport != None {
+                                srcPort = transport.as_ref().unwrap().source_port.unwrap() as i64;
+                                dstPort = transport.as_ref().unwrap().destination_port.unwrap() as i64;
+                            }
+
+                            if internet != None {
+                                protocol = internet.as_ref().unwrap().protocol_name;
+                                src = internet.as_ref().unwrap().source.unwrap().to_string();
+                                dst = internet.as_ref().unwrap().destination.unwrap().to_string();
+                            }
                             println!("seq: {:?}, ack: {:?}", seq, ack);
 
                             conn.execute(
                                 "INSERT OR IGNORE INTO packets (fileID, src, srcPort, dst, dstPort, protocol, seq, ack) 
                                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) ",
-                                params![file_id, src.to_string(), srcPort as i64, dst.to_string(), dstPort as i64, protocol, seq, ack]
+                                params![file_id, src, srcPort as i64, dst, dstPort as i64, protocol, seq, ack]
                             )?; 
                         }
                     };
